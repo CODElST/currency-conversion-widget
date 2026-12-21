@@ -22,7 +22,8 @@ object Store {
  fun put(c:Context,id:Int,k:String,v:String) { prefs(c).edit().putString(key(id,k),v).apply() }
  fun rates(c:Context) = JSONObject(prefs(c).getString("rates","{}") ?: "{}")
  fun rate(c:Context,a:String,b:String):Double? { if(a==b)return 1.0; val r=rates(c); val x=r.optDouble(a); val y=r.optDouble(b); return if(x.isFinite() && y.isFinite() && x>0 && y>0)y/x else null }
- fun format(v:Double) = NumberFormat.getNumberInstance().apply { maximumFractionDigits=4 }.format(v)
+ fun format(v:Double, digits:Int=2) = NumberFormat.getNumberInstance().apply { maximumFractionDigits=digits; minimumFractionDigits=if(digits==2) 2 else 0 }.format(v)
+ fun updatedLabel(t:Long):String { val date=java.time.Instant.ofEpochMilli(t).atZone(java.time.ZoneId.systemDefault()); val today=java.time.LocalDate.now(); val day=when(date.toLocalDate()){today -> "today"; today.minusDays(1) -> "yesterday"; else -> date.format(java.time.format.DateTimeFormatter.ofPattern("d MMM"))}; return "Updated $day, "+date.format(java.time.format.DateTimeFormatter.ofPattern("h:mm a")) }
  fun schedule(c:Context) { val w=WorkManager.getInstance(c); val constraints=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(); w.enqueueUniquePeriodicWork("daily-rates",ExistingPeriodicWorkPolicy.KEEP,PeriodicWorkRequestBuilder<Refresh>(24,TimeUnit.HOURS).setConstraints(constraints).setInitialDelay(24,TimeUnit.HOURS).build()); if(System.currentTimeMillis()-prefs(c).getLong("updated",0)>=86400000L) refresh(c) }
  fun refresh(c:Context) { WorkManager.getInstance(c).enqueueUniqueWork("fetch-rates",ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<Refresh>().setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()) }
 }
@@ -38,12 +39,13 @@ class Refresh(c:Context,p:WorkerParameters):Worker(c,p) {
 }
 class CurrencyWidget:AppWidgetProvider() {
  override fun onUpdate(c:Context,m:AppWidgetManager,ids:IntArray) { Store.schedule(c); ids.forEach { render(c,it) } }
+ override fun onAppWidgetOptionsChanged(c:Context,m:AppWidgetManager,id:Int,options:Bundle) { render(c,id) }
  override fun onReceive(c:Context,i:Intent) { super.onReceive(c,i); val id=i.getIntExtra("id",-1); when(i.action) { "currency.refresh" -> Store.refresh(c); "currency.swap" -> { val a=Store.get(c,id,"from","MYR"); val b=Store.get(c,id,"to","INR"); Store.put(c,id,"from",b); Store.put(c,id,"to",a); val side=Store.get(c,id,"side","a"); Store.put(c,id,"side",if(side=="a")"b" else "a"); render(c,id) } } }
  companion object {
  fun renderAll(c:Context) { AppWidgetManager.getInstance(c).getAppWidgetIds(ComponentName(c,CurrencyWidget::class.java)).forEach { render(c,it) } }
  fun render(c:Context,id:Int) { val a=Store.get(c,id,"from","MYR"); val b=Store.get(c,id,"to","INR"); val n=Store.get(c,id,"amount","100").toDoubleOrNull()?:0.0; val side=Store.get(c,id,"side","a"); val r=Store.rate(c,a,b); val v=RemoteViews(c.packageName,R.layout.widget)
- v.setTextViewText(R.id.from,"$a ▾"); v.setTextViewText(R.id.to,"$b ▾"); v.setTextViewText(R.id.a,if(side=="a")Store.format(n) else r?.let{Store.format(n/it)}?:"—"); v.setTextViewText(R.id.b,if(side=="b")Store.format(n) else r?.let{Store.format(n*it)}?:"—"); v.setTextViewText(R.id.rate,r?.let{"1 $a = ${Store.format(it)} $b"}?:"Rates unavailable")
- val t=Store.prefs(c).getLong("updated",0); val source=Store.prefs(c).getLong("sourceTime",0); v.setTextViewText(R.id.updated,if(t==0L)"Waiting for rates" else "Rates: "+java.text.DateFormat.getDateTimeInstance(3,3).format(Date(if(source>0)source else t)) + if(System.currentTimeMillis()-t>86400000L)" • cached" else "")
+ v.setTextViewText(R.id.from,"$a ▾"); v.setTextViewText(R.id.to,"$b ▾"); v.setTextViewText(R.id.a,if(side=="a")Store.format(n) else r?.let{Store.format(n/it)}?:"—"); v.setTextViewText(R.id.b,if(side=="b")Store.format(n) else r?.let{Store.format(n*it)}?:"—"); v.setTextViewText(R.id.rate,r?.let{"1 $a = ${Store.format(it,4)} $b"}?:"Rates unavailable")
+ val t=Store.prefs(c).getLong("updated",0); val source=Store.prefs(c).getLong("sourceTime",0); v.setTextViewText(R.id.updated,if(t==0L)"Waiting for rates" else Store.updatedLabel(if(source>0)source else t) + if(System.currentTimeMillis()-t>86400000L)" • cached" else "")
  listOf(R.id.a to "a",R.id.b to "b",R.id.from to "from",R.id.to to "to").forEach { (view,mode) -> val i=Intent(c,Editor::class.java).setAction("currency.edit.$id.$mode").putExtra("id",id).putExtra("mode",mode); v.setOnClickPendingIntent(view,PendingIntent.getActivity(c,0,i,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)) }
  listOf(R.id.refresh to "currency.refresh",R.id.swap to "currency.swap").forEach { (view,action)-> val i=Intent(c,CurrencyWidget::class.java).setAction(action).setData(android.net.Uri.parse("currency://widget/$id/$action")).putExtra("id",id); v.setOnClickPendingIntent(view,PendingIntent.getBroadcast(c,0,i,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)) }; AppWidgetManager.getInstance(c).updateAppWidget(id,v) }
  }
